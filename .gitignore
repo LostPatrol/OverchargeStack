@@ -1,0 +1,10 @@
+# Ignore generated Unreal project output and local verification files.
+/engine/FSD/Binaries/
+/engine/FSD/Build/WindowsNoEditor/FileOpenOrder/
+/engine/FSD/Content/
+/engine/FSD/DerivedDataCache/
+/engine/FSD/Intermediate/
+/engine/FSD/Saved/
+/agent/
+/MEMORY.md
+/dist/

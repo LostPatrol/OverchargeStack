@@ -1,0 +1,6 @@
+{
+    "FileVersion": 3,
+    "EngineAssociation": "4.27",
+    "Description": "Editor-only authoring project for the Overcharge Stack Pak.",
+    "Modules": [{"Name": "FSD", "Type": "Runtime", "LoadingPhase": "Default"}]
+}
