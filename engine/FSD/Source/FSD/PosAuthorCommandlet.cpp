@@ -59,9 +59,6 @@ UStatusEffect* UStatusEffectsComponent::CreateStatusEffectInstance(TSubclassOf<U
 // Compile an exact reference to the game's effect application.
 bool UStatusEffectsComponent::PushActiveStatusEffectInstance(UStatusEffect*, AActor*) { return false; }
 
-// Compile an exact reference to the game's instance-specific removal.
-bool UStatusEffectsComponent::PopActiveStatusEffectInstance(UStatusEffect*, AActor*) { return false; }
-
 namespace
 {
 // The canister imports the library by this package path and function name.
@@ -72,9 +69,15 @@ constexpr TCHAR GrantFunction[] = TEXT("TryPushActiveStatusEffect");
 constexpr TCHAR ChargeFunction[] = TEXT("AddCharge");
 constexpr TCHAR TimerFunction[] = TEXT("ConsumeInterval");
 constexpr TCHAR ActiveFunction[] = TEXT("HasOwnedOvercharge");
-// Each interval contributes a full original canister duration, so only the count needs int32 storage.
+// Number of full or partial stock intervals still owned by this clock.
 constexpr TCHAR ChargeCount[] = TEXT("IntervalsRemaining");
+// Per-pawn writable stock instance used for timed native applications.
 constexpr TCHAR ActiveInstance[] = TEXT("ActiveOvercharge");
+// A native bank keeps its original key even after its last application expires.
+constexpr TCHAR BankKey[] = TEXT("OverchargeBankKey");
+// Game-time deadline and original single-can duration for the current chain.
+constexpr TCHAR Deadline[] = TEXT("OverchargeDeadline");
+constexpr TCHAR Interval[] = TEXT("CanisterInterval");
 
 // Set up a typed K2 input, output, or object member.
 FEdGraphPinType Type(FName Category, UClass* Class = nullptr)
@@ -251,11 +254,52 @@ UK2Node_Event* Lifecycle(UEdGraph* Graph, UClass* Class, const TCHAR* Name)
 
 #include "PosHudTransport.inl"
 
+// Read an operation with two dynamic operands from the stock math library.
+UEdGraphPin* ClockMath(UEdGraph* Graph, const TCHAR* Name, UEdGraphPin* Left, UEdGraphPin* Right)
+{
+    auto* Op = Call(Graph, UKismetMathLibrary::StaticClass(), Name);
+    Wire(Left, Op, TEXT("A"));
+    Wire(Right, Op, TEXT("B"));
+    return Pin(Op, TEXT("ReturnValue"));
+}
+
+// Get the same paused/dilated game time that drives stock durations and Blueprint timers.
+UEdGraphPin* ClockTime(UEdGraph* Graph)
+{
+    auto* Now = Call(Graph, UGameplayStatics::StaticClass(), TEXT("GetTimeSeconds"));
+    Wire(Self(Graph), Now, TEXT("WorldContextObject"));
+    return Pin(Now, TEXT("ReturnValue"));
+}
+
+// Use the accepted bank's real key; resolve by exact class only immediately after a new push.
+UK2Node_CallFunction* CheckBank(UEdGraph* Graph, UEdGraphPin* Exec, bool Capture)
+{
+    auto* Check = Node<UK2Node_CallFunction>(Graph);
+    Check->FunctionReference.SetSelfMember(FName(ActiveFunction));
+    Check->AllocateDefaultPins();
+    Wire(Exec, Check, TEXT("execute"));
+    Pin(Check, TEXT("CaptureKey"))->DefaultValue = Capture ? TEXT("true") : TEXT("false");
+    return Check;
+}
+
+// Only the writable instance gets a positive duration. The native bank handles removal and replication.
+UK2Node_CallFunction* PushFor(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Instance, UEdGraphPin* Duration)
+{
+    auto* Set = Assign(Graph, Exec, TEXT("Duration"), Duration, UStatusEffect::StaticClass(), Instance);
+    auto* Owner = ClockOwner(Graph);
+    auto* Push = Call(Graph, UStatusEffectsComponent::StaticClass(), TEXT("PushActiveStatusEffectInstance"), Pin(Set, TEXT("then")));
+    Wire(Component(Graph, Owner, UStatusEffectsComponent::StaticClass()), Push, TEXT("self"));
+    Wire(Instance, Push, TEXT("StatusEffect"));
+    Wire(Owner, Push, TEXT("Owner"));
+    return Push;
+}
+
 // After a native death or effect removal, the next pickup must start a new interval.
 void MakeActiveFunction(UBlueprint* Clock)
 {
     auto* Entry = Function(Clock, ActiveFunction);
     auto* Graph = Entry->GetGraph();
+    auto* Capture = Entry->CreateUserDefinedPin(TEXT("CaptureKey"), Type(UEdGraphSchema_K2::PC_Boolean), EGPD_Output);
     auto* Absent = BoolResult(Entry, false);
     auto* Present = BoolResult(Entry, true, Absent);
     auto* Instance = Read(Graph, ActiveInstance);
@@ -280,15 +324,15 @@ void MakeActiveFunction(UBlueprint* Clock)
     Bank->StructType = FActiveStatusEffectBank::StaticStruct();
     Bank->AllocateDefaultPins();
     Wire(Pin(Each, TEXT("Array Element")), Bank, TEXT("ActiveStatusEffectBank"));
-    auto* KeyMatches = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
-    Wire(Instance, KeyMatches, TEXT("A"));
-    Wire(Pin(Bank, TEXT("Key")), KeyMatches, TEXT("B"));
-    auto* EffectMatches = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
-    Wire(Instance, EffectMatches, TEXT("A"));
-    Wire(Pin(Bank, TEXT("ActiveEffect")), EffectMatches, TEXT("B"));
-    auto* Matches = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("BooleanOR"));
-    Wire(Pin(KeyMatches, TEXT("ReturnValue")), Matches, TEXT("A"));
-    Wire(Pin(EffectMatches, TEXT("ReturnValue")), Matches, TEXT("B"));
+    auto* Key = Pin(Bank, TEXT("Key"));
+    auto* KeyMatches = ClockMath(Graph, TEXT("EqualEqual_ObjectObject"), Key, Read(Graph, BankKey));
+    auto* KeyClass = Call(Graph, UGameplayStatics::StaticClass(), TEXT("GetObjectClass"));
+    Wire(Key, KeyClass, TEXT("Object"));
+    auto* InstanceClass = Call(Graph, UGameplayStatics::StaticClass(), TEXT("GetObjectClass"));
+    Wire(Instance, InstanceClass, TEXT("Object"));
+    auto* SameClass = ClockMath(Graph, TEXT("EqualEqual_ClassClass"), Pin(KeyClass, TEXT("ReturnValue")), Pin(InstanceClass, TEXT("ReturnValue")));
+    auto* CanCapture = ClockMath(Graph, TEXT("BooleanAND"), Capture, SameClass);
+    auto* Matches = ClockMath(Graph, TEXT("BooleanOR"), KeyMatches, CanCapture);
 
     // Native removal can keep the bank record while emptying its applications.
     auto* Length = Node<UK2Node_CallArrayFunction>(Graph);
@@ -297,35 +341,49 @@ void MakeActiveFunction(UBlueprint* Clock)
     Wire(Pin(Bank, TEXT("Effects")), Length, TEXT("TargetArray"));
     auto* HasApplications = Math(Graph, TEXT("Greater_IntInt"), Pin(Length, TEXT("ReturnValue")), TEXT("0"));
     auto* Active = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
-    Wire(Pin(Matches, TEXT("ReturnValue")), Active, TEXT("A"));
+    Wire(Matches, Active, TEXT("A"));
     Wire(HasApplications, Active, TEXT("B"));
     auto* Found = Branch(Graph, Pin(Each, TEXT("LoopBody")), Pin(Active, TEXT("ReturnValue")));
-    Wire(Pin(Found, TEXT("then")), Present, TEXT("execute"));
+    auto* Keep = Assign(Graph, Pin(Found, TEXT("then")), BankKey, Key);
+    Wire(Pin(Keep, TEXT("then")), Present, TEXT("execute"));
 }
 
-// Define the repeat timer. A new pickup only extends the count and never resets its phase.
+// Refresh before the stock timeout; the absolute deadline also handles late or coalesced callbacks.
 void MakeIntervalFunction(UBlueprint* Clock)
 {
     auto* Entry = Function(Clock, TimerFunction);
     auto* Graph = Entry->GetGraph();
-    auto* More = Branch(Graph, Pin(Entry, TEXT("then")), Math(Graph, TEXT("Greater_IntInt"), Read(Graph, ChargeCount), TEXT("1")));
-    auto* Decrement = Assign(Graph, Pin(More, TEXT("then")), ChargeCount, Math(Graph, TEXT("Subtract_IntInt"), Read(Graph, ChargeCount), TEXT("1")));
-    UpdateHudTransport(Graph, Pin(Decrement, TEXT("then")), Clock->SkeletonGeneratedClass);
-    auto* Clear = Call(Graph, UKismetSystemLibrary::StaticClass(), TEXT("K2_ClearTimer"), Pin(More, TEXT("else")));
+    auto* Remaining = ClockMath(Graph, TEXT("Subtract_FloatFloat"), Read(Graph, Deadline), ClockTime(Graph));
+    auto* TimeLeft = Branch(Graph, Pin(Entry, TEXT("then")), Math(Graph, TEXT("Greater_FloatFloat"), Remaining, TEXT("0.0")));
+    auto* Check = CheckBank(Graph, Pin(TimeLeft, TEXT("then")), false);
+    auto* Alive = Branch(Graph, Pin(Check, TEXT("then")), Pin(Check, TEXT("ReturnValue")));
+
+    // At the final transition align the native duration to the deadline, then leave later stock grants alone.
+    auto* Multiple = Branch(Graph, Pin(Alive, TEXT("then")), Math(Graph, TEXT("Greater_IntInt"), Read(Graph, ChargeCount), TEXT("1")));
+    auto* Refresh = PushFor(Graph, Pin(Multiple, TEXT("then")), Read(Graph, ActiveInstance), Remaining);
+    auto* Accepted = Branch(Graph, Pin(Refresh, TEXT("then")), Pin(Refresh, TEXT("ReturnValue")));
+    // The world float and timer manager double can disagree by sub-milliseconds at an exact layer boundary.
+    auto* ForDisplay = Math(Graph, TEXT("Subtract_FloatFloat"), Remaining, TEXT("0.001"));
+    auto* Quotient = ClockMath(Graph, TEXT("Divide_FloatFloat"), ForDisplay, Read(Graph, Interval));
+    auto* Ceiling = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("FCeil"));
+    Wire(Quotient, Ceiling, TEXT("A"));
+    auto* Updated = Assign(Graph, Pin(Accepted, TEXT("then")), ChargeCount, Math(Graph, TEXT("Max"), Pin(Ceiling, TEXT("ReturnValue")), TEXT("1")));
+    UpdateHudTransport(Graph, Pin(Updated, TEXT("then")), Clock->SkeletonGeneratedClass);
+
+    // An expired or explicitly removed grant must not spend pending layers or remove anyone else's newer effect.
+    auto* Clear = Call(Graph, UKismetSystemLibrary::StaticClass(), TEXT("K2_ClearTimer"), Pin(TimeLeft, TEXT("else")));
+    Wire(Pin(Alive, TEXT("else")), Clear, TEXT("execute"));
+    Wire(Pin(Accepted, TEXT("else")), Clear, TEXT("execute"));
     Wire(Self(Graph), Clear, TEXT("Object"));
     Pin(Clear, TEXT("FunctionName"))->DefaultValue = TimerFunction;
-    auto* Owner = ClockOwner(Graph);
-    auto* Pop = Call(Graph, UStatusEffectsComponent::StaticClass(), TEXT("PopActiveStatusEffectInstance"), Pin(Clear, TEXT("then")));
-    Wire(Component(Graph, Owner, UStatusEffectsComponent::StaticClass()), Pop, TEXT("self"));
-    Wire(Read(Graph, ActiveInstance), Pop, TEXT("StatusEffect"));
-    Wire(Owner, Pop, TEXT("Owner"));
-    auto* Reset = Assign(Graph, Pin(Pop, TEXT("then")), ChargeCount);
+    auto* Reset = Assign(Graph, Pin(Clear, TEXT("then")), ChargeCount);
     Pin(Reset, ChargeCount)->DefaultValue = TEXT("0");
-    auto* ClearInstance = Assign(Graph, Pin(Reset, TEXT("then")), ActiveInstance);
-    UpdateHudTransport(Graph, Pin(ClearInstance, TEXT("then")), Clock->SkeletonGeneratedClass);
+    auto* Forget = Assign(Graph, Pin(Reset, TEXT("then")), ActiveInstance);
+    auto* ForgetKey = Assign(Graph, Pin(Forget, TEXT("then")), BankKey);
+    UpdateHudTransport(Graph, Pin(ForgetKey, TEXT("then")), Clock->SkeletonGeneratedClass);
 }
 
-// Start the original status once, or add one interval to the already active grant.
+// Extend the same native gameplay effect by precisely one stock interval per successful pickup.
 void MakeChargeFunction(UBlueprint* Clock)
 {
     auto* Entry = Function(Clock, ChargeFunction);
@@ -333,47 +391,50 @@ void MakeChargeFunction(UBlueprint* Clock)
     auto* Effect = Entry->CreateUserDefinedPin(TEXT("StatusEffect"), Type(UEdGraphSchema_K2::PC_Class, UStatusEffect::StaticClass()), EGPD_Output);
     auto* Fail = BoolResult(Entry, false);
     auto* Success = BoolResult(Entry, true, Fail);
+    auto* Check = CheckBank(Graph, Pin(Entry, TEXT("then")), false);
+    auto* Future = ClockMath(Graph, TEXT("Greater_FloatFloat"), Read(Graph, Deadline), ClockTime(Graph));
+    auto* Running = Branch(Graph, Pin(Check, TEXT("then")), ClockMath(Graph, TEXT("BooleanAND"), Pin(Check, TEXT("ReturnValue")), Future));
 
-    auto* Check = Node<UK2Node_CallFunction>(Graph);
-    Check->FunctionReference.SetSelfMember(FName(ActiveFunction));
-    Check->AllocateDefaultPins();
-    Wire(Pin(Entry, TEXT("then")), Check, TEXT("execute"));
-    auto* Running = Branch(Graph, Pin(Check, TEXT("then")), Pin(Check, TEXT("ReturnValue")));
-    // There is no gameplay limit. The only boundary is the representable int32 interval count.
+    // Save the new deadline only when native reapplication succeeds. Each pickup adds to the prior deadline.
     auto* Room = Branch(Graph, Pin(Running, TEXT("then")), Math(Graph, TEXT("Less_IntInt"), Read(Graph, ChargeCount), TEXT("2147483647")));
-    auto* Increase = Assign(Graph, Pin(Room, TEXT("then")), ChargeCount, Math(Graph, TEXT("Add_IntInt"), Read(Graph, ChargeCount), TEXT("1")));
-    Wire(UpdateHudTransport(Graph, Pin(Increase, TEXT("then")), Clock->SkeletonGeneratedClass), Success, TEXT("execute"));
     Wire(Pin(Room, TEXT("else")), Success, TEXT("execute"));
+    auto* Extended = ClockMath(Graph, TEXT("Add_FloatFloat"), Read(Graph, Deadline), Read(Graph, Interval));
+    auto* Until = ClockMath(Graph, TEXT("Subtract_FloatFloat"), Extended, ClockTime(Graph));
+    auto* Refresh = PushFor(Graph, Pin(Room, TEXT("then")), Read(Graph, ActiveInstance), Until);
+    auto* Added = Branch(Graph, Pin(Refresh, TEXT("then")), Pin(Refresh, TEXT("ReturnValue")));
+    Wire(Pin(Added, TEXT("else")), Fail, TEXT("execute"));
+    auto* KeepEnd = Assign(Graph, Pin(Added, TEXT("then")), Deadline, Extended);
+    auto* Increase = Assign(Graph, Pin(KeepEnd, TEXT("then")), ChargeCount, Math(Graph, TEXT("Add_IntInt"), Read(Graph, ChargeCount), TEXT("1")));
+    Wire(UpdateHudTransport(Graph, Pin(Increase, TEXT("then")), Clock->SkeletonGeneratedClass), Success, TEXT("execute"));
 
     auto* Owner = ClockOwner(Graph);
     auto* Duration = Call(Graph, UStatusEffect::StaticClass(), TEXT("GetStatusEffectDuration"));
     Wire(Effect, Duration, TEXT("StatusEffect"));
-    auto* BaseDuration = Pin(Duration, TEXT("ReturnValue"));
-    auto* UseTimer = Branch(Graph, Pin(Running, TEXT("else")), Math(Graph, TEXT("Greater_FloatFloat"), BaseDuration, TEXT("0.0")));
+    auto* Base = Pin(Duration, TEXT("ReturnValue"));
+    auto* UseTimer = Branch(Graph, Pin(Running, TEXT("else")), Math(Graph, TEXT("Greater_FloatFloat"), Base, TEXT("0.0")));
     Wire(Pin(UseTimer, TEXT("else")), Fail, TEXT("execute"));
-
     auto* Factory = Call(Graph, UStatusEffectsComponent::StaticClass(), TEXT("CreateStatusEffectInstance"), Pin(UseTimer, TEXT("then")));
     Wire(Effect, Factory, TEXT("StatusEffect"));
     Wire(Owner, Factory, TEXT("Owner"));
     auto* Instance = Pin(Factory, TEXT("ReturnValue"));
     auto* Created = Branch(Graph, Pin(Factory, TEXT("then")), Valid(Graph, Instance));
     Wire(Pin(Created, TEXT("else")), Fail, TEXT("execute"));
-
-    // Disable the instance's expiry so the repeating stock-length intervals control its removal.
-    auto* SetDuration = Assign(Graph, Pin(Created, TEXT("then")), TEXT("Duration"), nullptr, UStatusEffect::StaticClass(), Instance);
-    Pin(SetDuration, TEXT("Duration"))->DefaultValue = TEXT("0.0");
-    auto* Push = Call(Graph, UStatusEffectsComponent::StaticClass(), TEXT("PushActiveStatusEffectInstance"), Pin(SetDuration, TEXT("then")));
-    Wire(Component(Graph, Owner, UStatusEffectsComponent::StaticClass()), Push, TEXT("self"));
-    Wire(Instance, Push, TEXT("StatusEffect"));
-    Wire(Owner, Push, TEXT("Owner"));
+    auto* Push = PushFor(Graph, Pin(Created, TEXT("then")), Instance, Base);
     auto* Accepted = Branch(Graph, Pin(Push, TEXT("then")), Pin(Push, TEXT("ReturnValue")));
     Wire(Pin(Accepted, TEXT("else")), Fail, TEXT("execute"));
     auto* Keep = Assign(Graph, Pin(Accepted, TEXT("then")), ActiveInstance, Instance);
-    auto* Initial = Assign(Graph, Pin(Keep, TEXT("then")), ChargeCount);
+    auto* Register = CheckBank(Graph, Pin(Keep, TEXT("then")), true);
+    auto* Registered = Branch(Graph, Pin(Register, TEXT("then")), Pin(Register, TEXT("ReturnValue")));
+    // The game has already granted the pickup even if the native bank cannot be identified.
+    Wire(Pin(Registered, TEXT("else")), Success, TEXT("execute"));
+    auto* KeepBase = Assign(Graph, Pin(Registered, TEXT("then")), Interval, Base);
+    auto* FirstEnd = Assign(Graph, Pin(KeepBase, TEXT("then")), Deadline, ClockMath(Graph, TEXT("Add_FloatFloat"), ClockTime(Graph), Base));
+    auto* Initial = Assign(Graph, Pin(FirstEnd, TEXT("then")), ChargeCount);
     Pin(Initial, ChargeCount)->DefaultValue = TEXT("1");
     auto* Start = Call(Graph, UKismetSystemLibrary::StaticClass(), TEXT("K2_SetTimer"), Pin(Initial, TEXT("then")));
     Wire(Self(Graph), Start, TEXT("Object"));
-    Wire(BaseDuration, Start, TEXT("Time"));
+    // An intervening stock source grants a full interval, so half an interval leaves time to reassert the deadline.
+    Wire(Math(Graph, TEXT("Multiply_FloatFloat"), Base, TEXT("0.5")), Start, TEXT("Time"));
     Pin(Start, TEXT("FunctionName"))->DefaultValue = TimerFunction;
     Pin(Start, TEXT("bLooping"))->DefaultValue = TEXT("true");
     Wire(UpdateHudTransport(Graph, Pin(Start, TEXT("then")), Clock->SkeletonGeneratedClass), Success, TEXT("execute"));
@@ -474,6 +535,9 @@ int32 UPosAuthorCommandlet::Main(const FString&)
     auto* Clock = Blueprint(UActorComponent::StaticClass(), ClockName);
     check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(ChargeCount), Type(UEdGraphSchema_K2::PC_Int)));
     check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(ActiveInstance), Type(UEdGraphSchema_K2::PC_Object, UStatusEffect::StaticClass())));
+    check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(BankKey), Type(UEdGraphSchema_K2::PC_Object, UStatusEffect::StaticClass())));
+    check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(Deadline), Type(UEdGraphSchema_K2::PC_Float)));
+    check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(Interval), Type(UEdGraphSchema_K2::PC_Float)));
     AddHudTransportState(Clock);
     MakeHudTransportFunction(Clock);
     MakeActiveFunction(Clock);

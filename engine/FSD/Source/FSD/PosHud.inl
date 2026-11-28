@@ -11,12 +11,28 @@ constexpr TCHAR BadgeRef[] = TEXT("LayerBadge");
 constexpr TCHAR BadgeCount[] = TEXT("LastLayerCount");
 constexpr TCHAR BadgeFunction[] = TEXT("UpdateCount");
 constexpr TCHAR HudRefresh[] = TEXT("RefreshOverchargeBadge");
+// The badge must belong to a visible branch of a viewport HUD.
+constexpr TCHAR HudBranchFunction[] = TEXT("IsVisibleHudBranch");
 constexpr TCHAR NetworkCountFunction[] = TEXT("GetNetworkChargeCount");
 // A short refresh also follows stock HUD rebuilds and animation without a per-frame search.
 constexpr TCHAR HudRefreshSeconds[] = TEXT("0.2");
 // Use the stock icon's 90-unit canvas scale for the compact count plate.
 constexpr int32 BadgeFontSize = 22;
 constexpr float BadgeMinWidth = 27.0f;
+
+// The author and cold cooker both compile this graph. UE 4.27 reflects the root but exposes no Blueprint getter.
+void ExposeHudRootForCompilation()
+{
+    FString Commandlet;
+    if (!FParse::Value(FCommandLine::Get(), TEXT("run="), Commandlet) ||
+        !(Commandlet.Equals(TEXT("PosAuthor"), ESearchCase::IgnoreCase) || Commandlet.Equals(TEXT("Cook"), ESearchCase::IgnoreCase))) { return; }
+    auto* Root = FindFProperty<FObjectPropertyBase>(UWidgetTree::StaticClass(), TEXT("RootWidget"));
+    check(Root);
+    Root->SetPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+}
+
+// Only editor commandlet processes need the authoring metadata. The Pak reads the game's existing field.
+const FDelegateHandle HudRootCompilerSetup = FCoreDelegates::OnPostEngineInit.AddStatic(&ExposeHudRootForCompilation);
 
 // Create a Widget Blueprint with a normal UMG tree and no custom runtime superclass.
 UWidgetBlueprint* NewWidgetBlueprint(const FString& Path)
@@ -209,6 +225,62 @@ void AttachBadge(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* C
     Wire(Pin(Update, TEXT("else")), Exit, TEXT("execute"));
 }
 
+// Walk panel slots and nested widget-tree roots until a displayed viewport widget is reached.
+void MakeHudBranchFunction(UBlueprint* Init)
+{
+    auto* Entry = Function(Init, HudBranchFunction);
+    auto* Graph = Entry->GetGraph();
+    auto WidgetType = Type(UEdGraphSchema_K2::PC_Object, UWidget::StaticClass());
+    auto* Icon = Entry->CreateUserDefinedPin(TEXT("Icon"), WidgetType, EGPD_Output);
+    auto* Hidden = BoolResult(Entry, false);
+    auto* Visible = BoolResult(Entry, true, Hidden);
+    const FName CurrentName(TEXT("CurrentWidget"));
+    check(FBlueprintEditorUtils::AddLocalVariable(Init, Graph, CurrentName, WidgetType));
+    const auto CurrentGuid = Entry->LocalVariables.Last().VarGuid;
+    const auto AssignCurrent = [&](UEdGraphPin* Exec, UEdGraphPin* Value) {
+        auto* Set = Node<UK2Node_VariableSet>(Graph);
+        Set->VariableReference.SetLocalMember(CurrentName, Graph->GetName(), CurrentGuid);
+        Set->AllocateDefaultPins();
+        Wire(Exec, Set, TEXT("execute"));
+        Wire(Value, Pin(Set, TEXT("CurrentWidget")));
+        return Pin(Set, TEXT("then"));
+    };
+    auto* Get = Node<UK2Node_VariableGet>(Graph);
+    Get->VariableReference.SetLocalMember(CurrentName, Graph->GetName(), CurrentGuid);
+    Get->AllocateDefaultPins();
+    auto* Current = Pin(Get, TEXT("CurrentWidget"));
+    auto* Shown = Branch(Graph, AssignCurrent(Pin(Entry, TEXT("then")), Icon),
+        HudGet(Graph, UWidget::StaticClass(), TEXT("IsVisible"), Current));
+    Wire(Pin(Shown, TEXT("else")), Hidden, TEXT("execute"));
+    auto* Parent = HudGet(Graph, UWidget::StaticClass(), TEXT("GetParent"), Current);
+    auto* InPanel = Branch(Graph, Pin(Shown, TEXT("then")), Valid(Graph, Parent));
+    Wire(AssignCurrent(Pin(InPanel, TEXT("then")), Parent), Shown, TEXT("execute"));
+
+    auto* User = CastTo(Graph, Current, UUserWidget::StaticClass());
+    auto* IsUser = Branch(Graph, Pin(InPanel, TEXT("else")), Valid(Graph, User));
+    auto* Mounted = Branch(Graph, Pin(IsUser, TEXT("then")),
+        HudGet(Graph, UUserWidget::StaticClass(), TEXT("IsInViewport"), User));
+    Wire(Pin(Mounted, TEXT("then")), Visible, TEXT("execute"));
+
+    // Only a tree's actual root can cross into the enclosing UserWidget. Detached panels retain their Outer.
+    const auto OuterOf = [&](UEdGraphPin* Object) {
+        auto* Outer = Call(Graph, UKismetSystemLibrary::StaticClass(), TEXT("GetOuterObject"));
+        Wire(Object, Outer, TEXT("Object"));
+        return Pin(Outer, TEXT("ReturnValue"));
+    };
+    auto* Tree = CastTo(Graph, OuterOf(Current), UWidgetTree::StaticClass());
+    auto* HasTree = Branch(Graph, Pin(IsUser, TEXT("else")), Valid(Graph, Tree));
+    Wire(Pin(Mounted, TEXT("else")), HasTree, TEXT("execute"));
+    Wire(Pin(HasTree, TEXT("else")), Hidden, TEXT("execute"));
+    auto* Root = Read(Graph, TEXT("RootWidget"), UWidgetTree::StaticClass(), Tree);
+    auto* AtRoot = Branch(Graph, Pin(HasTree, TEXT("then")), HudBinary(Graph, TEXT("EqualEqual_ObjectObject"), Current, Root));
+    Wire(Pin(AtRoot, TEXT("else")), Hidden, TEXT("execute"));
+    auto* Owner = CastTo(Graph, OuterOf(Tree), UUserWidget::StaticClass());
+    auto* HasOwner = Branch(Graph, Pin(AtRoot, TEXT("then")), Valid(Graph, Owner));
+    Wire(Pin(HasOwner, TEXT("else")), Hidden, TEXT("execute"));
+    Wire(AssignCurrent(Pin(HasOwner, TEXT("then")), Owner), Shown, TEXT("execute"));
+}
+
 // Resolve only an active instance of the precise vanilla blue-pickaxe effect icon.
 void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* Controller,
     UEdGraphPin* Count, UClass* ItemClass, UPawnAffliction* Affliction, UClass* BadgeClass,
@@ -249,16 +321,18 @@ void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGrap
     Wire(Pin(Same, TEXT("ReturnValue")), Local, TEXT("A"));
     Wire(Pin(IsUnassigned, TEXT("ReturnValue")), Local, TEXT("B"));
     auto* CanUse = Branch(Graph, Pin(Active, TEXT("then")), Pin(Local, TEXT("ReturnValue")));
-    auto* ItemParent = Call(Graph, UWidget::StaticClass(), TEXT("GetParent"));
-    Wire(Item, ItemParent, TEXT("self"));
-    auto* InHud = Branch(Graph, Pin(CanUse, TEXT("then")), Valid(Graph, Pin(ItemParent, TEXT("ReturnValue"))));
-
     auto* Icon = Read(Graph, TEXT("Icon"), ItemClass, Item);
-    auto* HasIcon = Branch(Graph, Pin(InHud, TEXT("then")), Valid(Graph, Icon));
+    auto* HasIcon = Branch(Graph, Pin(CanUse, TEXT("then")), Valid(Graph, Icon));
+    auto* Inspect = Node<UK2Node_CallFunction>(Graph);
+    Inspect->FunctionReference.SetSelfMember(HudBranchFunction);
+    Inspect->AllocateDefaultPins();
+    Wire(Pin(HasIcon, TEXT("then")), Inspect, TEXT("execute"));
+    Wire(Icon, Inspect, TEXT("Icon"));
+    auto* InHud = Branch(Graph, Pin(Inspect, TEXT("then")), Pin(Inspect, TEXT("ReturnValue")));
     auto* Parent = Call(Graph, UWidget::StaticClass(), TEXT("GetParent"));
     Wire(Icon, Parent, TEXT("self"));
     auto* Canvas = CastTo(Graph, Pin(Parent, TEXT("ReturnValue")), UCanvasPanel::StaticClass());
-    auto* HasCanvas = Branch(Graph, Pin(HasIcon, TEXT("then")), Valid(Graph, Canvas));
+    auto* HasCanvas = Branch(Graph, Pin(InHud, TEXT("then")), Valid(Graph, Canvas));
     UEdGraphPin* Size = nullptr;
     auto* Corner = IconCorner(Graph, Canvas, Icon, Size);
     auto* Break = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("BreakVector2D"));
@@ -315,6 +389,7 @@ bool MakeLocalHud()
     check(FBlueprintEditorUtils::AddMemberVariable(Init, FName(BadgeRef), Type(UEdGraphSchema_K2::PC_Object, Badge->GeneratedClass)));
     check(FBlueprintEditorUtils::AddMemberVariable(Init, FName(BadgeCount), Type(UEdGraphSchema_K2::PC_Int)));
     MakeHudTransportLookup(Init);
+    MakeHudBranchFunction(Init);
     FKismetEditorUtilities::CompileBlueprint(Init);
     MakeHudRefresh(Init, Badge->GeneratedClass, Item->GeneratedClass, Affliction);
 

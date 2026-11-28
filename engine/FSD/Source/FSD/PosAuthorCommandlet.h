@@ -75,9 +75,6 @@ public:
     UFUNCTION(BlueprintAuthorityOnly, BlueprintCallable)
     bool PushActiveStatusEffectInstance(UStatusEffect* StatusEffect, AActor* Owner);
 
-    // End only the mod's own instance.
-    UFUNCTION(BlueprintAuthorityOnly, BlueprintCallable)
-    bool PopActiveStatusEffectInstance(UStatusEffect* StatusEffect, AActor* Owner);
 };
 
 UCLASS()
