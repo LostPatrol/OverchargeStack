@@ -24,4 +24,4 @@ Run [`scripts/Build-Pak.ps1`](scripts/Build-Pak.ps1) with the stock game Pak, Po
 
 ## Copyright and licensing
 
-Deep Rock Galactic and the game assets shown in the cover belong to their respective rights holders. No separate license is provided for the original mod code. Viewing and forking on GitHub are covered by [GitHub's Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).
+The original mod code and documentation are licensed under the [MIT License](LICENSE). Deep Rock Galactic and its game assets, including those shown on the cover or included in the Pak, belong to their respective rights holders.
