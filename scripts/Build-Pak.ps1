@@ -71,7 +71,8 @@ $null = New-Item -ItemType Directory -Path $redirected -Force
 Write-Host 'Packing and verifying the player assets'
 # Enumerate only runtime assets. Authoring code and stock gameplay fixtures stay private.
 $fileMap = [ordered]@{}
-foreach ($assetName in @('BPL_PickaxeOverchargeStack', 'BP_OverchargeClock', 'InitCave', 'WBP_OverchargeBadge')) {
+foreach ($assetName in @('BPL_PickaxeOverchargeStack', 'BP_OverchargeClock', 'InitCave', 'WBP_OverchargeBadge',
+    'BPI_SediBadgeResolver', 'BP_SediBadgeResolver')) {
     foreach ($ext in @('uasset', 'uexp')) {
         $fileMap["$ownedMount/$assetName.$ext"] = Join-Path $cookedContent "$assetName.$ext"
     }

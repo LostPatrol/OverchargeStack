@@ -1,4 +1,4 @@
-// Build the local badge and attach it to the stock pickaxe-overcharge icon's canvas.
+// Build the local badge and follow the active stock or SEDI overcharge icon.
 
 // Stock references are authored as editor fixtures and resolved from the game at runtime.
 constexpr TCHAR StockItemPackage[] = TEXT("/Game/UI/MainOnscreenHUD/HUD_DamageClass_Item");
@@ -175,11 +175,10 @@ UEdGraphPin* SetBadgeCount(UEdGraph* Graph, UEdGraphPin* Exec, UClass* BadgeClas
     return Pin(Update, TEXT("then"));
 }
 
-// Attach an existing badge to the matching Canvas and update its live position in the icon.
-void AttachBadge(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* Canvas, UEdGraphPin* Corner,
-    UEdGraphPin* Controller, UEdGraphPin* Count, UClass* BadgeClass, UK2Node_FunctionResult* Exit)
+// Create the local badge once and join both branches at the supplied continuation.
+void EnsureBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Controller, UClass* BadgeClass,
+    UEdGraphNode* Next)
 {
-    auto* Graph = Entry->GetGraph();
     auto* Exists = Branch(Graph, Exec, Valid(Graph, Read(Graph, BadgeRef)));
     auto* Create = Call(Graph, UWidgetBlueprintLibrary::StaticClass(), TEXT("Create"), Pin(Exists, TEXT("else")));
     Pin(Create, TEXT("WidgetType"))->DefaultObject = BadgeClass;
@@ -187,15 +186,39 @@ void AttachBadge(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* C
     Wire(Controller, Create, TEXT("OwningPlayer"));
     auto* NewBadge = CastTo(Graph, Pin(Create, TEXT("ReturnValue")), BadgeClass);
     auto* Store = Assign(Graph, Pin(Create, TEXT("then")), BadgeRef, NewBadge);
+    Wire(Pin(Exists, TEXT("then")), Next, TEXT("execute"));
+    Wire(Pin(Store, TEXT("then")), Next, TEXT("execute"));
+}
+
+// Update the existing plate only when its displayed value changes.
+void FinishBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Count, UClass* BadgeClass,
+    UK2Node_FunctionResult* Exit)
+{
+    auto* Changed = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("NotEqual_IntInt"));
+    Wire(Count, Changed, TEXT("A"));
+    Wire(Read(Graph, BadgeCount), Changed, TEXT("B"));
+    auto* Update = Branch(Graph, Exec, Pin(Changed, TEXT("ReturnValue")));
+    auto* Remember = Assign(Graph, SetBadgeCount(Graph, Pin(Update, TEXT("then")), BadgeClass, Count), BadgeCount, Count);
+    Wire(Pin(Remember, TEXT("then")), Exit, TEXT("execute"));
+    Wire(Pin(Update, TEXT("else")), Exit, TEXT("execute"));
+}
+
+// Attach an existing badge to the matching stock Canvas and update its position.
+void AttachBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Canvas, UEdGraphPin* Corner,
+    UEdGraphPin* Controller, UEdGraphPin* Count, UClass* BadgeClass, UK2Node_FunctionResult* Exit)
+{
 
     auto* Parent = Call(Graph, UWidget::StaticClass(), TEXT("GetParent"));
     Wire(Read(Graph, BadgeRef), Parent, TEXT("self"));
     auto* Same = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
     Wire(Pin(Parent, TEXT("ReturnValue")), Same, TEXT("A"));
     Wire(Canvas, Same, TEXT("B"));
-    auto* Attached = Branch(Graph, Pin(Exists, TEXT("then")), Pin(Same, TEXT("ReturnValue")));
-    Wire(Pin(Store, TEXT("then")), Attached, TEXT("execute"));
-    auto* Add = Call(Graph, UCanvasPanel::StaticClass(), TEXT("AddChildToCanvas"), Pin(Attached, TEXT("else")));
+    auto* Attached = Branch(Graph, Exec, Pin(Same, TEXT("ReturnValue")));
+    Pin(Attached, TEXT("execute"))->BreakAllPinLinks();
+    EnsureBadge(Graph, Exec, Controller, BadgeClass, Attached);
+    auto* Detach = Call(Graph, UWidget::StaticClass(), TEXT("RemoveFromParent"), Pin(Attached, TEXT("else")));
+    Wire(Read(Graph, BadgeRef), Detach, TEXT("self"));
+    auto* Add = Call(Graph, UCanvasPanel::StaticClass(), TEXT("AddChildToCanvas"), Pin(Detach, TEXT("then")));
     Wire(Canvas, Add, TEXT("self"));
     Wire(Read(Graph, BadgeRef), Add, TEXT("Content"));
     auto* Slot = Pin(Add, TEXT("ReturnValue"));
@@ -215,14 +238,7 @@ void AttachBadge(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* C
     Wire(Pin(Attached, TEXT("then")), Position, TEXT("execute"));
     Wire(Pin(CurrentSlot, TEXT("ReturnValue")), Position, TEXT("self"));
     Wire(Corner, Position, TEXT("InPosition"));
-
-    auto* Changed = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("NotEqual_IntInt"));
-    Wire(Count, Changed, TEXT("A"));
-    Wire(Read(Graph, BadgeCount), Changed, TEXT("B"));
-    auto* Update = Branch(Graph, Pin(Position, TEXT("then")), Pin(Changed, TEXT("ReturnValue")));
-    auto* Remember = Assign(Graph, SetBadgeCount(Graph, Pin(Update, TEXT("then")), BadgeClass, Count), BadgeCount, Count);
-    Wire(Pin(Remember, TEXT("then")), Exit, TEXT("execute"));
-    Wire(Pin(Update, TEXT("else")), Exit, TEXT("execute"));
+    FinishBadge(Graph, Pin(Position, TEXT("then")), Count, BadgeClass, Exit);
 }
 
 // Walk panel slots and nested widget-tree roots until a displayed viewport widget is reached.
@@ -281,12 +297,9 @@ void MakeHudBranchFunction(UBlueprint* Init)
     Wire(AssignCurrent(Pin(HasOwner, TEXT("then")), Owner), Shown, TEXT("execute"));
 }
 
-// Resolve only an active instance of the precise vanilla blue-pickaxe effect icon.
-void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGraphPin* Controller,
-    UEdGraphPin* Count, UClass* ItemClass, UPawnAffliction* Affliction, UClass* BadgeClass,
-    UK2Node_FunctionResult* Exit, UK2Node_IfThenElse* Hide)
+// Enumerate all local widget instances of an exact HUD row family.
+UK2Node_MacroInstance* FindHudRows(UEdGraph* Graph, UEdGraphPin* Exec, UClass* ItemClass)
 {
-    auto* Graph = Entry->GetGraph();
     auto* Find = Call(Graph, UWidgetBlueprintLibrary::StaticClass(), TEXT("GetAllWidgetsOfClass"), Exec);
     UseWorldContext(Graph, Find);
     Pin(Find, TEXT("WidgetClass"))->DefaultObject = ItemClass;
@@ -302,7 +315,41 @@ void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGrap
     Each->AllocateDefaultPins();
     Wire(Pin(Find, TEXT("then")), Each, TEXT("Exec"));
     Wire(Pin(Find, TEXT("FoundWidgets")), Each, TEXT("Array"));
-    Wire(Pin(Each, TEXT("Completed")), Hide, TEXT("execute"));
+    return Each;
+}
+
+// Accept a local widget or a nested row for which UMG did not assign a separate owner.
+UEdGraphPin* MatchesHudOwner(UEdGraph* Graph, UEdGraphPin* Item, UEdGraphPin* Controller)
+{
+    auto* Owner = HudGet(Graph, UUserWidget::StaticClass(), TEXT("GetOwningPlayer"), Item);
+    auto* Unassigned = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
+    Wire(Owner, Unassigned, TEXT("A"));
+    return HudBinary(Graph, TEXT("BooleanOR"),
+        HudBinary(Graph, TEXT("EqualEqual_ObjectObject"), Owner, Controller), Pin(Unassigned, TEXT("ReturnValue")));
+}
+
+// Verify that the exact icon is in the active HUD hierarchy.
+UK2Node_CallFunction* InspectHudAnchor(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Icon,
+    UClass* HudClass = nullptr, UEdGraphPin* Target = nullptr)
+{
+    auto* Inspect = Node<UK2Node_CallFunction>(Graph);
+    if (HudClass) { Inspect->FunctionReference.SetExternalMember(HudBranchFunction, HudClass); }
+    else { Inspect->FunctionReference.SetSelfMember(HudBranchFunction); }
+    Inspect->AllocateDefaultPins();
+    Wire(Exec, Inspect, TEXT("execute"));
+    Wire(Icon, Inspect, TEXT("Icon"));
+    if (Target) { Wire(Target, Inspect, TEXT("self")); }
+    return Inspect;
+}
+
+#include "PosSediHud.inl"
+
+// Resolve only an active instance of the precise vanilla blue-pickaxe effect icon.
+UEdGraphPin* FindAfflictionIcon(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Controller,
+    UEdGraphPin* Count, UClass* ItemClass, UPawnAffliction* Affliction, UClass* BadgeClass,
+    UK2Node_FunctionResult* Exit)
+{
+    auto* Each = FindHudRows(Graph, Exec, ItemClass);
 
     auto* Item = CastTo(Graph, Pin(Each, TEXT("Array Element")), ItemClass);
     auto* Expected = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
@@ -310,24 +357,10 @@ void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGrap
     Pin(Expected, TEXT("B"))->DefaultObject = Affliction;
     auto* Exact = Branch(Graph, Pin(Each, TEXT("LoopBody")), Pin(Expected, TEXT("ReturnValue")));
     auto* Active = Branch(Graph, Pin(Exact, TEXT("then")), Read(Graph, TEXT("Activated"), ItemClass, Item));
-    auto* Owner = Call(Graph, UUserWidget::StaticClass(), TEXT("GetOwningPlayer"));
-    Wire(Item, Owner, TEXT("self"));
-    auto* Same = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
-    Wire(Controller, Same, TEXT("A"));
-    Wire(Pin(Owner, TEXT("ReturnValue")), Same, TEXT("B"));
-    auto* IsUnassigned = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
-    Wire(Pin(Owner, TEXT("ReturnValue")), IsUnassigned, TEXT("A"));
-    auto* Local = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("BooleanOR"));
-    Wire(Pin(Same, TEXT("ReturnValue")), Local, TEXT("A"));
-    Wire(Pin(IsUnassigned, TEXT("ReturnValue")), Local, TEXT("B"));
-    auto* CanUse = Branch(Graph, Pin(Active, TEXT("then")), Pin(Local, TEXT("ReturnValue")));
+    auto* CanUse = Branch(Graph, Pin(Active, TEXT("then")), MatchesHudOwner(Graph, Item, Controller));
     auto* Icon = Read(Graph, TEXT("Icon"), ItemClass, Item);
     auto* HasIcon = Branch(Graph, Pin(CanUse, TEXT("then")), Valid(Graph, Icon));
-    auto* Inspect = Node<UK2Node_CallFunction>(Graph);
-    Inspect->FunctionReference.SetSelfMember(HudBranchFunction);
-    Inspect->AllocateDefaultPins();
-    Wire(Pin(HasIcon, TEXT("then")), Inspect, TEXT("execute"));
-    Wire(Icon, Inspect, TEXT("Icon"));
+    auto* Inspect = InspectHudAnchor(Graph, Pin(HasIcon, TEXT("then")), Icon);
     auto* InHud = Branch(Graph, Pin(Inspect, TEXT("then")), Pin(Inspect, TEXT("ReturnValue")));
     auto* Parent = Call(Graph, UWidget::StaticClass(), TEXT("GetParent"));
     Wire(Icon, Parent, TEXT("self"));
@@ -338,11 +371,12 @@ void FindAfflictionIcon(UK2Node_FunctionEntry* Entry, UEdGraphPin* Exec, UEdGrap
     auto* Break = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("BreakVector2D"));
     Wire(Size, Break, TEXT("InVec"));
     auto* LaidOut = Branch(Graph, Pin(HasCanvas, TEXT("then")), Math(Graph, TEXT("Greater_FloatFloat"), Pin(Break, TEXT("X")), TEXT("0.0")));
-    AttachBadge(Entry, Pin(LaidOut, TEXT("then")), Canvas, Corner, Controller, Count, BadgeClass, Exit);
+    AttachBadge(Graph, Pin(LaidOut, TEXT("then")), Canvas, Corner, Controller, Count, BadgeClass, Exit);
+    return Pin(Each, TEXT("Completed"));
 }
 
 // Poll the local controller and hide the badge whenever its source or original icon disappears.
-void MakeHudRefresh(UBlueprint* Init, UClass* BadgeClass, UClass* ItemClass, UPawnAffliction* Affliction)
+void MakeHudRefresh(UBlueprint* Init, UClass* BadgeClass, UClass* ItemClass, UPawnAffliction* Affliction, UClass* ResolverInterface)
 {
     auto* Entry = Function(Init, HudRefresh);
     auto* Graph = Entry->GetGraph();
@@ -375,7 +409,8 @@ void MakeHudRefresh(UBlueprint* Init, UClass* BadgeClass, UClass* ItemClass, UPa
     auto* Count = Pin(Network, TEXT("ReturnValue"));
     auto* Show = Branch(Graph, Pin(Network, TEXT("then")), Math(Graph, TEXT("Greater_IntInt"), Count, TEXT("1")));
     Wire(Pin(Show, TEXT("else")), Hide, TEXT("execute"));
-    FindAfflictionIcon(Entry, Pin(Show, TEXT("then")), Pc, Count, ItemClass, Affliction, BadgeClass, Exit, Hide);
+    auto* StockMissing = FindAfflictionIcon(Graph, Pin(Show, TEXT("then")), Pc, Count, ItemClass, Affliction, BadgeClass, Exit);
+    TrySediBadge(Graph, StockMissing, Pc, Count, BadgeClass, Affliction, ResolverInterface, Exit, Hide);
 }
 
 // The regular InitCave actor runs only local UMG work and never replicates.
@@ -386,12 +421,15 @@ bool MakeLocalHud()
     if (!Item || !Badge) { return false; }
     auto* Affliction = StockAsset<UPawnAffliction>(StockAfflictionPackage);
     auto* Init = Blueprint(AActor::StaticClass(), TEXT("InitCave"));
+    auto* ResolverInterface = MakeSediResolverInterface();
+    if (!ResolverInterface) { return false; }
     check(FBlueprintEditorUtils::AddMemberVariable(Init, FName(BadgeRef), Type(UEdGraphSchema_K2::PC_Object, Badge->GeneratedClass)));
     check(FBlueprintEditorUtils::AddMemberVariable(Init, FName(BadgeCount), Type(UEdGraphSchema_K2::PC_Int)));
+    AddSediBadgeState(Init);
     MakeHudTransportLookup(Init);
     MakeHudBranchFunction(Init);
     FKismetEditorUtilities::CompileBlueprint(Init);
-    MakeHudRefresh(Init, Badge->GeneratedClass, Item->GeneratedClass, Affliction);
+    MakeHudRefresh(Init, Badge->GeneratedClass, Item->GeneratedClass, Affliction, ResolverInterface->GeneratedClass);
 
     auto* Graph = FBlueprintEditorUtils::FindEventGraph(Init);
     check(Graph);
@@ -405,5 +443,5 @@ bool MakeLocalHud()
     auto* HasBadge = Branch(Graph, Pin(End, TEXT("then")), Valid(Graph, Read(Graph, BadgeRef)));
     auto* Remove = Call(Graph, UWidget::StaticClass(), TEXT("RemoveFromParent"), Pin(HasBadge, TEXT("then")));
     Wire(Read(Graph, BadgeRef), Remove, TEXT("self"));
-    return Save(Init);
+    return Save(Init) && MakeSediResolver(Init->GeneratedClass, ResolverInterface->GeneratedClass);
 }
