@@ -17,7 +17,7 @@ constexpr TCHAR NetworkCountFunction[] = TEXT("GetNetworkChargeCount");
 // A short refresh also follows stock HUD rebuilds and animation without a per-frame search.
 constexpr TCHAR HudRefreshSeconds[] = TEXT("0.2");
 // Keep the text compact at stock HUD scale and legible over the icon's bright fill.
-constexpr int32 BadgeFontSize = 22;
+constexpr int32 BadgeFontSize = 29;
 constexpr int32 BadgeOutlineSize = 2;
 
 // The author and cold cooker both compile this graph. UE 4.27 reflects the root but exposes no Blueprint getter.
