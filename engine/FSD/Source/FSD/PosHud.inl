@@ -16,9 +16,9 @@ constexpr TCHAR HudBranchFunction[] = TEXT("IsVisibleHudBranch");
 constexpr TCHAR NetworkCountFunction[] = TEXT("GetNetworkChargeCount");
 // A short refresh also follows stock HUD rebuilds and animation without a per-frame search.
 constexpr TCHAR HudRefreshSeconds[] = TEXT("0.2");
-// Use the stock icon's 90-unit canvas scale for the compact count plate.
+// Keep the text compact at stock HUD scale and legible over the icon's bright fill.
 constexpr int32 BadgeFontSize = 22;
-constexpr float BadgeMinWidth = 27.0f;
+constexpr int32 BadgeOutlineSize = 2;
 
 // The author and cold cooker both compile this graph. UE 4.27 reflects the root but exposes no Blueprint getter.
 void ExposeHudRootForCompilation()
@@ -65,37 +65,20 @@ UWidgetBlueprint* MakeStockItem()
     return Save(Item) ? Item : nullptr;
 }
 
-// Apply a matte plate color. The two nested borders give the stock HUD's inset edge.
-void BadgeBorder(UBorder* Border, const TCHAR* Color, const FMargin& Padding)
-{
-    Border->SetBrush(FSlateColorBrush(FLinearColor::FromSRGBColor(FColor::FromHex(Color))));
-    Border->SetPadding(Padding);
-}
-
-// Match the original icon's magenta tint with a subdued violet edge and a charcoal plate.
+// Preserve the Carbon typeface and outline each glyph over the icon.
 void BuildBadgeTree(UWidgetBlueprint* Badge, UFont* Font)
 {
     auto* Tree = Badge->WidgetTree;
-    auto* Edge = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("BadgeEdge"));
-    BadgeBorder(Edge, TEXT("CA8ED8EA"), FMargin(1.0f, 1.0f, 2.0f, 2.0f));
-    auto* Plate = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("BadgePlate"));
-    BadgeBorder(Plate, TEXT("241727F7"), FMargin(4.0f, 0.0f, 3.0f, 1.0f));
-    auto* Size = Tree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("BadgeWidth"));
-    Size->SetMinDesiredWidth(BadgeMinWidth);
     auto* Layer = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), BadgeText);
     Layer->bIsVariable = true;
-    Layer->SetJustification(ETextJustify::Center);
     Layer->SetColorAndOpacity(FSlateColor(FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("FAF3FBFF")))));
     FSlateFontInfo Digits(Font, BadgeFontSize, TEXT("2. Bold"));
-    Digits.OutlineSettings.OutlineSize = 1;
-    Digits.OutlineSettings.OutlineColor = FLinearColor(0.021f, 0.013f, 0.023f, 1.0f);
+    Digits.OutlineSettings.OutlineSize = BadgeOutlineSize;
+    Digits.OutlineSettings.OutlineColor = FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("140E19FF")));
     Layer->SetFont(Digits);
     Layer->SetShadowOffset(FVector2D(0.0f, 1.0f));
     Layer->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.72f));
-    Size->AddChild(Layer);
-    Plate->AddChild(Size);
-    Edge->AddChild(Plate);
-    Tree->RootWidget = Edge;
+    Tree->RootWidget = Layer;
 }
 
 // Set a runtime UMG visibility enum on the entire badge.
@@ -106,7 +89,7 @@ void BadgeVisibility(UEdGraph* Graph, UEdGraphPin* Exec, const TCHAR* Visibility
     Pin(Set, TEXT("InVisibility"))->DefaultValue = Visibility;
 }
 
-// Show digits only for two or more remaining intervals, with no stale displayed text at one.
+// Show the multiplier only for two or more remaining intervals.
 void MakeBadgeFunction(UWidgetBlueprint* Badge)
 {
     auto* Entry = Function(Badge, BadgeFunction);
@@ -118,12 +101,16 @@ void MakeBadgeFunction(UWidgetBlueprint* Badge)
     Wire(Read(Graph, BadgeText), Text, TEXT("self"));
     BadgeVisibility(Graph, Pin(Text, TEXT("then")), TEXT("Collapsed"));
 
-    auto* Number = Call(Graph, UKismetTextLibrary::StaticClass(), TEXT("Conv_IntToText"));
-    Wire(Count, Number, TEXT("Value"));
-    Pin(Number, TEXT("bUseGrouping"))->DefaultValue = TEXT("false");
+    auto* Number = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Conv_IntToString"));
+    Wire(Count, Number, TEXT("InInt"));
+    auto* Multiplier = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Concat_StrStr"));
+    Pin(Multiplier, TEXT("A"))->DefaultValue = TEXT("x");
+    Wire(Pin(Number, TEXT("ReturnValue")), Multiplier, TEXT("B"));
+    auto* Label = Call(Graph, UKismetTextLibrary::StaticClass(), TEXT("Conv_StringToText"));
+    Wire(Pin(Multiplier, TEXT("ReturnValue")), Label, TEXT("InString"));
     auto* Digits = Call(Graph, UTextBlock::StaticClass(), TEXT("SetText"), Pin(Many, TEXT("then")));
     Wire(Read(Graph, BadgeText), Digits, TEXT("self"));
-    Wire(Pin(Number, TEXT("ReturnValue")), Digits, TEXT("InText"));
+    Wire(Pin(Label, TEXT("ReturnValue")), Digits, TEXT("InText"));
     BadgeVisibility(Graph, Pin(Digits, TEXT("then")), TEXT("SelfHitTestInvisible"));
 }
 
@@ -190,7 +177,7 @@ void EnsureBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Controller, UC
     Wire(Pin(Store, TEXT("then")), Next, TEXT("execute"));
 }
 
-// Update the existing plate only when its displayed value changes.
+// Update the existing badge only when its displayed value changes.
 void FinishBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Count, UClass* BadgeClass,
     UK2Node_FunctionResult* Exit)
 {
