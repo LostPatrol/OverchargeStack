@@ -104,7 +104,7 @@ void MakeBadgeFunction(UWidgetBlueprint* Badge)
     auto* Number = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Conv_IntToString"));
     Wire(Count, Number, TEXT("InInt"));
     auto* Multiplier = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Concat_StrStr"));
-    Pin(Multiplier, TEXT("A"))->DefaultValue = TEXT("x");
+    Pin(Multiplier, TEXT("A"))->DefaultValue = TEXT("\u00D7");
     Wire(Pin(Number, TEXT("ReturnValue")), Multiplier, TEXT("B"));
     auto* Label = Call(Graph, UKismetTextLibrary::StaticClass(), TEXT("Conv_StringToText"));
     Wire(Pin(Multiplier, TEXT("ReturnValue")), Label, TEXT("InString"));
