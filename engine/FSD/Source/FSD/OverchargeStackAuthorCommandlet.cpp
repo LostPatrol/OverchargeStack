@@ -1,5 +1,5 @@
 // Author the host's canister grant and per-player timer as cooked Blueprints.
-#include "PosAuthorCommandlet.h"
+#include "OverchargeStackAuthorCommandlet.h"
 
 #include "Blueprint/SlateBlueprintLibrary.h"
 #include "Blueprint/UserWidget.h"
@@ -64,8 +64,8 @@ bool UStatusEffectsComponent::PushActiveStatusEffectInstance(UStatusEffect*, AAc
 namespace
 {
 // The canister imports the library by this package path and function name.
-constexpr TCHAR Mount[] = TEXT("/Game/PickaxeOverchargeStack/");
-constexpr TCHAR LibraryName[] = TEXT("BPL_PickaxeOverchargeStack");
+constexpr TCHAR Mount[] = TEXT("/Game/OverchargeStack/");
+constexpr TCHAR LibraryName[] = TEXT("BPL_OverchargeStack");
 constexpr TCHAR ClockName[] = TEXT("BP_OverchargeClock");
 constexpr TCHAR GrantFunction[] = TEXT("TryPushActiveStatusEffect");
 constexpr TCHAR ChargeFunction[] = TEXT("AddCharge");
@@ -254,7 +254,7 @@ UK2Node_Event* Lifecycle(UEdGraph* Graph, UClass* Class, const TCHAR* Name)
     return Entry;
 }
 
-#include "PosHudTransport.inl"
+#include "OverchargeStackHudTransport.inl"
 
 // Read an operation with two dynamic operands from the stock math library.
 UEdGraphPin* ClockMath(UEdGraph* Graph, const TCHAR* Name, UEdGraphPin* Left, UEdGraphPin* Right)
@@ -528,11 +528,11 @@ bool Save(UBlueprint* Asset)
     return UPackage::SavePackage(Package, Asset, RF_Public | RF_Standalone, *File, GError);
 }
 
-#include "PosHud.inl"
+#include "OverchargeStackHud.inl"
 }
 
 // Generate and validate the gameplay assets and opt-in HUD.
-int32 UPosAuthorCommandlet::Main(const FString&)
+int32 UOverchargeStackAuthorCommandlet::Main(const FString&)
 {
     auto* Clock = Blueprint(UActorComponent::StaticClass(), ClockName);
     check(FBlueprintEditorUtils::AddMemberVariable(Clock, FName(ChargeCount), Type(UEdGraphSchema_K2::PC_Int)));
@@ -556,6 +556,6 @@ int32 UPosAuthorCommandlet::Main(const FString&)
     const auto* Grant = Library->GeneratedClass->FindFunctionByName(FName(GrantFunction));
     check(Grant && Grant->HasAnyFunctionFlags(FUNC_Static) && Grant->NumParms == 4);
     if (!MakeLocalHud()) { return 1; }
-    UE_LOG(LogTemp, Display, TEXT("POS_GENERATED"));
+    UE_LOG(LogTemp, Display, TEXT("OVERCHARGE_STACK_GENERATED"));
     return 0;
 }

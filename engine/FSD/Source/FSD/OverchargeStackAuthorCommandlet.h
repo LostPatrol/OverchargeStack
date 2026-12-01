@@ -4,7 +4,7 @@
 #include "Commandlets/Commandlet.h"
 #include "Components/ActorComponent.h"
 #include "Engine/DataAsset.h"
-#include "PosAuthorCommandlet.generated.h"
+#include "OverchargeStackAuthorCommandlet.generated.h"
 
 UCLASS(BlueprintType)
 class UPawnAffliction : public UDataAsset
@@ -78,7 +78,7 @@ public:
 };
 
 UCLASS()
-class UPosAuthorCommandlet : public UCommandlet
+class UOverchargeStackAuthorCommandlet : public UCommandlet
 {
     GENERATED_BODY()
 

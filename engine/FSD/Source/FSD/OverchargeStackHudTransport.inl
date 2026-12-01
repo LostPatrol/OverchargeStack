@@ -1,4 +1,4 @@
-// Author owner-scoped HUD counts using only a stock marker actor and movement replication.
+// Publish player-specific HUD counts through a stock marker actor and movement replication.
 
 // Track the native marker on its authoritative overcharge component.
 constexpr TCHAR HudTransportActor[] = TEXT("HudTransportActor");

@@ -42,13 +42,13 @@ Write-Host 'Building and authoring the Blueprint assets'
 $null = Invoke-BuildStep (Join-Path $engine 'Build\BatchFiles\Build.bat') 'build' `
     @('FSDEditor', 'Win64', 'Development', "-Project=$project", '-WaitMutex', '-NoHotReloadFromIDE')
 $authorLog = Join-Path $run 'author-editor.log'
-$null = Invoke-BuildStep $editor 'author' ($editorArgs + @('-run=PosAuthor', "-abslog=$authorLog"))
-if (!(Select-String -LiteralPath $authorLog -Quiet -Pattern '\bPOS_GENERATED\b')) {
+$null = Invoke-BuildStep $editor 'author' ($editorArgs + @('-run=OverchargeStackAuthor', "-abslog=$authorLog"))
+if (!(Select-String -LiteralPath $authorLog -Quiet -Pattern '\bOVERCHARGE_STACK_GENERATED\b')) {
     throw "Blueprint generation did not finish. See $authorLog"
 }
 
 Write-Host 'Cooking the mod-owned assets'
-$ownedMount = 'PickaxeOverchargeStack'
+$ownedMount = 'OverchargeStack'
 $sourceContent = Join-Path (Split-Path $project) "Content\$ownedMount"
 $cookedRoot = Join-Path $run 'Cooked'
 $cookLog = Join-Path $run 'cook-editor.log'
@@ -71,7 +71,7 @@ $null = New-Item -ItemType Directory -Path $redirected -Force
 Write-Host 'Packing and verifying the player assets'
 # Enumerate only runtime assets. Authoring code and stock gameplay fixtures stay private.
 $fileMap = [ordered]@{}
-foreach ($assetName in @('BPL_PickaxeOverchargeStack', 'BP_OverchargeClock', 'InitCave', 'WBP_OverchargeBadge',
+foreach ($assetName in @('BPL_OverchargeStack', 'BP_OverchargeClock', 'InitCave', 'WBP_OverchargeBadge',
     'BPI_SediBadgeResolver', 'BP_SediBadgeResolver')) {
     foreach ($ext in @('uasset', 'uexp')) {
         $fileMap["$ownedMount/$assetName.$ext"] = Join-Path $cookedContent "$assetName.$ext"
@@ -88,7 +88,7 @@ $response = Join-Path $run 'pak-response.txt'
 $archiveMount = '../../../FSD/Content/'
 $fileMap.GetEnumerator() | ForEach-Object { '"{0}" "{1}{2}"' -f $_.Value, $archiveMount, $_.Key } |
     Set-Content -LiteralPath $response -Encoding utf8NoBOM
-$pakName = 'PickaxeOverchargeStack_P.pak'
+$pakName = 'OverchargeStack_P.pak'
 $candidate = Join-Path $run $pakName
 $null = Invoke-BuildStep $unrealPak 'pak-create' @($candidate, "-Create=$response", '-compress', '-abslog=NUL')
 $null = Invoke-BuildStep $unrealPak 'pak-verify' @($candidate, '-Verify', '-abslog=NUL') "\bhealthy, $($fileMap.Count) files checked\."

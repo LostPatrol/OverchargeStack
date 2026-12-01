@@ -25,7 +25,8 @@ void ExposeHudRootForCompilation()
 {
     FString Commandlet;
     if (!FParse::Value(FCommandLine::Get(), TEXT("run="), Commandlet) ||
-        !(Commandlet.Equals(TEXT("PosAuthor"), ESearchCase::IgnoreCase) || Commandlet.Equals(TEXT("Cook"), ESearchCase::IgnoreCase))) { return; }
+        !(Commandlet.Equals(TEXT("OverchargeStackAuthor"), ESearchCase::IgnoreCase) ||
+          Commandlet.Equals(TEXT("Cook"), ESearchCase::IgnoreCase))) { return; }
     auto* Root = FindFProperty<FObjectPropertyBase>(UWidgetTree::StaticClass(), TEXT("RootWidget"));
     check(Root);
     Root->SetPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
@@ -329,7 +330,7 @@ UK2Node_CallFunction* InspectHudAnchor(UEdGraph* Graph, UEdGraphPin* Exec, UEdGr
     return Inspect;
 }
 
-#include "PosSediHud.inl"
+#include "OverchargeStackSediHud.inl"
 
 // Resolve only an active instance of the precise vanilla blue-pickaxe effect icon.
 UEdGraphPin* FindAfflictionIcon(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Controller,

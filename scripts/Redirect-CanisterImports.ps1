@@ -13,8 +13,8 @@ $ErrorActionPreference = 'Stop'
 # The stock native helper and its replacement have the same Blueprint call signature.
 $functionName = 'TryPushActiveStatusEffect'
 $stockClass = 'StatusEffectsComponent'
-$handlerClass = 'BPL_PickaxeOverchargeStack_C'
-$handlerPackage = '/Game/PickaxeOverchargeStack/BPL_PickaxeOverchargeStack'
+$handlerClass = 'BPL_OverchargeStack_C'
+$handlerPackage = '/Game/OverchargeStack/BPL_OverchargeStack'
 $reflection = [Reflection.BindingFlags]'Instance, Public, NonPublic'
 
 Add-Type -Path (Resolve-Path -LiteralPath $UAssetApiDll).ProviderPath

@@ -93,7 +93,7 @@ UEdGraphPin* HudSoftClass(UEdGraph* Graph, const FString& Path)
     return Pin(Convert, TEXT("ReturnValue"));
 }
 
-// Position the existing badge in our own viewport layer, leaving the SEDI layout untouched.
+// Anchor the badge to the SEDI icon in an independent viewport layer.
 void AttachSediBadge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Controller, UEdGraphPin* Icon,
     UEdGraphPin* Count, UClass* BadgeClass, UK2Node_FunctionResult* Exit)
 {
