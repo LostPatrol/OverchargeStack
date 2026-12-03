@@ -1,6 +1,11 @@
 <!-- Describe the mod, game compatibility, installation, and source builds. -->
 # OverchargeStack
 
+[![Latest release](https://img.shields.io/github/v/release/LostPatrol/OverchargeStack?label=release&color=58a6ff&logo=github)](https://github.com/LostPatrol/OverchargeStack/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/LostPatrol/OverchargeStack?style=flat&label=GitHub%20stars&color=2ea043)](https://github.com/LostPatrol/OverchargeStack/stargazers)
+[![Subscribe on mod.io](https://img.shields.io/badge/mod.io-subscribe-00b0b9)](https://mod.io/g/drg/m/overcharge-stack)
+[![MIT license](https://img.shields.io/github/license/LostPatrol/OverchargeStack?color=97ca00)](LICENSE)
+
 ![OverchargeStack cover showing blue overcharge canisters and a ×5 HUD badge](assets/cover.png)
 
 Each blue overcharge canister adds its full duration to the time remaining, so pickaxe power attacks recharge faster for longer in **Deep Rock Galactic**.
