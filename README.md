@@ -1,10 +1,15 @@
+<!-- Describe the mod, game compatibility, installation, and source builds. -->
 # OverchargeStack
 
 ![OverchargeStack cover showing blue overcharge canisters and a ×5 HUD badge](assets/cover.png)
 
 Each blue overcharge canister adds its full duration to the time remaining, so pickaxe power attacks recharge faster for longer in **Deep Rock Galactic**.
 
-**[Download the latest release ZIP](https://github.com/LostPatrol/OverchargeStack/releases/latest)**
+**[Download the latest release ZIP](https://github.com/LostPatrol/OverchargeStack/releases/latest)** · [mod.io](https://mod.io/g/drg/m/overcharge-stack)
+
+## Game version
+
+OverchargeStack 1.3.0 targets Season 07 on Steam build `27111607`. For Steam build `26107973`, use [OverchargeStack 1.2.0](https://github.com/LostPatrol/OverchargeStack/releases/tag/v1.2.0). Each release preserves the original blue canister data from its target game build.
 
 ## Multiplayer and HUD
 
@@ -20,7 +25,7 @@ When upgrading, remove the previous installation before importing the new ZIP. [
 
 ## Build from source
 
-Run [`scripts/Build-Pak.ps1`](scripts/Build-Pak.ps1) with the stock game Pak, PowerShell 7.4+, Unreal Engine 4.27.2, a Windows C++ toolchain, and [UAssetAPI 1.1.0](https://github.com/atenfyr/UAssetAPI/releases/tag/v1.1.0).
+Run [`scripts/Build-Pak.ps1`](scripts/Build-Pak.ps1) with the original `FSD-WindowsNoEditor.pak` from the target game build, PowerShell 7.4+, Unreal Engine 4.27.2, a Windows C++ toolchain, and [UAssetAPI 1.1.0](https://github.com/atenfyr/UAssetAPI/releases/tag/v1.1.0).
 
 ## Copyright and licensing
 
