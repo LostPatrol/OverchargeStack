@@ -14,7 +14,7 @@ Each blue overcharge canister adds its full duration to the time remaining, so p
 
 ## Game version
 
-OverchargeStack 1.3.0 targets Season 07 on Steam build `27111607`. For Steam build `26107973`, use [OverchargeStack 1.2.0](https://github.com/LostPatrol/OverchargeStack/releases/tag/v1.2.0). Each release preserves the original blue canister data from its target game build.
+OverchargeStack 1.3.1 targets Season 07 on Steam build `27111607`. For Steam build `26107973`, use [OverchargeStack 1.2.0](https://github.com/LostPatrol/OverchargeStack/releases/tag/v1.2.0). Each release preserves the original blue canister data from its target game build.
 
 ## Multiplayer and HUD
 

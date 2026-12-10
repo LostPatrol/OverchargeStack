@@ -80,6 +80,8 @@ constexpr TCHAR BankKey[] = TEXT("OverchargeBankKey");
 // Game-time deadline and original single-can duration for the current chain.
 constexpr TCHAR Deadline[] = TEXT("OverchargeDeadline");
 constexpr TCHAR Interval[] = TEXT("CanisterInterval");
+// Store each recipient's grant on the short-lived canister that delivered it.
+constexpr TCHAR PickupTagPrefix[] = TEXT("OverchargeStack.Granted.");
 
 // Set up a typed K2 input, output, or object member.
 FEdGraphPinType Type(FName Category, UClass* Class = nullptr)
@@ -462,6 +464,18 @@ UK2Node_CallFunction* AddCharge(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin*
     return Grant;
 }
 
+// Update the canister's native tags in place so the grant state dies with it.
+UEdGraphPin* ChangePickupTag(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Tags, UEdGraphPin* Tag, bool Add)
+{
+    auto* Edit = Node<UK2Node_CallArrayFunction>(Graph);
+    Edit->SetFromFunction(UKismetArrayLibrary::StaticClass()->FindFunctionByName(Add ? TEXT("Array_AddUnique") : TEXT("Array_RemoveItem")));
+    Edit->AllocateDefaultPins();
+    Wire(Exec, Edit, TEXT("execute"));
+    Wire(Tags, Edit, TEXT("TargetArray"));
+    Wire(Tag, Edit, Add ? TEXT("NewItem") : TEXT("Item"));
+    return Pin(Edit, TEXT("then"));
+}
+
 // Provide the canister's expected signature and route only host-authoritative applications.
 void MakeLibraryFunction(UBlueprint* Library, UClass* ClockClass)
 {
@@ -474,14 +488,32 @@ void MakeLibraryFunction(UBlueprint* Library, UClass* ClockClass)
     auto* Source = Entry->CreateUserDefinedPin(TEXT("Owner"), Type(UEdGraphSchema_K2::PC_Object, AActor::StaticClass()), EGPD_Output);
     auto* Reject = BoolResult(Entry, false);
     auto* Accept = BoolResult(Entry, true, Reject);
-    auto* StockResult = BoolResult(Entry, false, Reject);
     auto* Server = Call(Graph, AActor::StaticClass(), TEXT("HasAuthority"));
     Wire(Target, Server, TEXT("self"));
     auto* IsServer = Branch(Graph, Pin(Entry, TEXT("then")), Pin(Server, TEXT("ReturnValue")));
     Wire(Pin(IsServer, TEXT("else")), Reject, TEXT("execute"));
 
+    // The stock trigger can fire again before a hidden canister expires. Claim before any effect callbacks.
+    auto* HasSource = Branch(Graph, Pin(IsServer, TEXT("then")), Valid(Graph, Source));
+    auto* TargetPath = Call(Graph, UKismetSystemLibrary::StaticClass(), TEXT("GetPathName"));
+    Wire(Target, TargetPath, TEXT("Object"));
+    auto* TagText = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Concat_StrStr"));
+    Pin(TagText, TEXT("A"))->DefaultValue = PickupTagPrefix;
+    Wire(Pin(TargetPath, TEXT("ReturnValue")), TagText, TEXT("B"));
+    auto* TagName = Call(Graph, UKismetStringLibrary::StaticClass(), TEXT("Conv_StringToName"));
+    Wire(Pin(TagText, TEXT("ReturnValue")), TagName, TEXT("InString"));
+    auto* Tag = Pin(TagName, TEXT("ReturnValue"));
+    auto* Tags = Read(Graph, TEXT("Tags"), AActor::StaticClass(), Source);
+    auto* HasTag = Call(Graph, AActor::StaticClass(), TEXT("ActorHasTag"));
+    Wire(Source, HasTag, TEXT("self"));
+    Wire(Tag, HasTag, TEXT("Tag"));
+    auto* Duplicate = Branch(Graph, Pin(HasSource, TEXT("then")), Pin(HasTag, TEXT("ReturnValue")));
+    Wire(Pin(Duplicate, TEXT("then")), Reject, TEXT("execute"));
+    auto* Claimed = ChangePickupTag(Graph, Pin(Duplicate, TEXT("else")), Tags, Tag, true);
+
     auto* ExistingClock = Component(Graph, Target, ClockClass);
-    auto* Exists = Branch(Graph, Pin(IsServer, TEXT("then")), Valid(Graph, ExistingClock));
+    auto* Exists = Branch(Graph, Claimed, Valid(Graph, ExistingClock));
+    Wire(Pin(HasSource, TEXT("else")), Exists, TEXT("execute"));
     auto* Current = AddCharge(Graph, Pin(Exists, TEXT("then")), ExistingClock, ClockClass, Effect);
     auto* Applied = Branch(Graph, Pin(Current, TEXT("then")), Pin(Current, TEXT("ReturnValue")));
 
@@ -505,8 +537,13 @@ void MakeLibraryFunction(UBlueprint* Library, UClass* ClockClass)
     Wire(Effect, Fallback, TEXT("StatusEffect"));
     Wire(Target, Fallback, TEXT("Target"));
     Wire(Source, Fallback, TEXT("Owner"));
-    Wire(Pin(Fallback, TEXT("then")), StockResult, TEXT("execute"));
-    Wire(Pin(Fallback, TEXT("ReturnValue")), StockResult, TEXT("ReturnValue"));
+
+    // Leave a successful native grant claimed. Release it only if both grant paths failed.
+    auto* Granted = Branch(Graph, Pin(Fallback, TEXT("then")), Pin(Fallback, TEXT("ReturnValue")));
+    Wire(Pin(Granted, TEXT("then")), Accept, TEXT("execute"));
+    auto* CanRelease = Branch(Graph, Pin(Granted, TEXT("else")), Valid(Graph, Source));
+    Wire(ChangePickupTag(Graph, Pin(CanRelease, TEXT("then")), Tags, Tag, false), Reject, TEXT("execute"));
+    Wire(Pin(CanRelease, TEXT("else")), Reject, TEXT("execute"));
 }
 
 // Create a Blueprint under the mod's private content mount.
